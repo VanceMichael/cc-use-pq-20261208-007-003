@@ -1,4 +1,4 @@
-import { Advisory, assertEntry, Entry, Kind, LEVELS, LIMITS, Point, Tile, Track, WireError } from '../model';
+import { Advisory, assertEntry, Entry, Kind, LEVELS, LIMITS, Note, noteProblem, Point, Tile, Track, WireError } from '../model';
 import { Cursor, Writer } from './cursor';
 
 export function encodePayload(entry: Entry): Buffer {
@@ -16,6 +16,7 @@ export function encodePayload(entry: Entry): Buffer {
       writeAdvisory(writer, entry.value);
       break;
   }
+  if (entry.notes) writeNotes(writer, entry.notes);
   return writer.finish();
 }
 
@@ -55,6 +56,16 @@ function writeAdvisory(writer: Writer, value: Advisory): void {
   writer.text(value.reason);
 }
 
+function writeNotes(writer: Writer, notes: Note[]): void {
+  for (const note of notes) {
+    const content = Buffer.from(note.hex, 'hex');
+    writer.u16(note.id);
+    writer.u8(note.critical ? 1 : 0);
+    writer.u16(content.length);
+    writer.add(content);
+  }
+}
+
 function readTile(input: Cursor, revision: number): Tile {
   const width = input.u8();
   const height = input.u8();
@@ -65,7 +76,7 @@ function readTile(input: Cursor, revision: number): Tile {
   }
   const cells = new Array<number>(total);
   let used = 0;
-  while (input.remaining > 0) {
+  while (used < total && input.remaining > 0) {
     const run = input.u8();
     const value = input.u8();
     if (run === 0 || used + run > total || value > 100) {
@@ -87,7 +98,7 @@ function readTrack(input: Cursor, revision: number): Track {
   if (count < 2 || count > LIMITS.points) {
     throw new WireError('track-size', '航迹点数无效');
   }
-  if (input.remaining !== count * 6) {
+  if (input.remaining < count * 6) {
     throw new WireError('track-length', '航迹点体积与数量不符');
   }
   const points: Point[] = [];
@@ -110,6 +121,45 @@ function readAdvisory(input: Cursor, revision: number): Advisory {
   return { kind: 'advisory', revision, tileKey, trackKey, level, expires, reason };
 }
 
+function readNotes(input: Cursor): Note[] {
+  const notes: Note[] = [];
+  const seen = new Set<number>();
+  while (input.remaining > 0) {
+    if (input.remaining < 5) {
+      throw new WireError('trailing', '结构尾部出现多余数据');
+    }
+    const id = input.u16();
+    const flags = input.u8();
+    const length = input.u16();
+    if (id < 1) {
+      throw new WireError('extension-id', '注记编号无效');
+    }
+    if (flags & ~1) {
+      throw new WireError('extension-flags', '注记标记含有未定义位');
+    }
+    if (length < 1 || length > LIMITS.noteBytes) {
+      throw new WireError('extension-length', '注记内容长度无效');
+    }
+    if (length > input.remaining) {
+      throw new WireError('extension-truncated', '注记内容未完整到达');
+    }
+    if (seen.has(id)) {
+      throw new WireError('extension-duplicate', '注记编号重复');
+    }
+    seen.add(id);
+    const note: Note = { id, critical: (flags & 1) === 1, hex: input.take(length).toString('hex') };
+    const problem = noteProblem(note);
+    if (problem) {
+      throw new WireError('extension-content', problem);
+    }
+    notes.push(note);
+    if (notes.length > LIMITS.notes) {
+      throw new WireError('extension-count', '注记数量超出上限');
+    }
+  }
+  return notes;
+}
+
 export function decodePayload(kind: Kind, key: number, buffer: Buffer): Entry {
   const input = new Cursor(buffer);
   const revision = input.u16();
@@ -125,8 +175,11 @@ export function decodePayload(kind: Kind, key: number, buffer: Buffer): Entry {
       value = readAdvisory(input, revision);
       break;
   }
+  const entry: Entry = { key, value };
+  if (input.remaining > 0) {
+    entry.notes = readNotes(input);
+  }
   input.finish();
-  const entry = { key, value };
   assertEntry(entry);
   return entry;
 }

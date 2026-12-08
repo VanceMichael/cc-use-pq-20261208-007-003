@@ -68,7 +68,9 @@ export function run(args: string[]): number {
       const scan = scanArchive(readArchive(values[0]));
       print({
         manifest: scan.manifest, digest: scan.digest, footprint: scan.footprint,
-        frames: scan.entries.map(({ item, frame, offset }) => ({ kind: item.value.kind, key: item.key, frame, offset })),
+        frames: scan.entries.map(({ item, frame, offset }) => ({
+          kind: item.value.kind, key: item.key, frame, offset, notes: item.notes ?? [],
+        })),
         issues: scan.issues,
       });
       return scan.issues.some(issue => issue.terminal) ? 2 : 0;

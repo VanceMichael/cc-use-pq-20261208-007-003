@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { deflateRawSync } from 'node:zlib';
-import { advisory, manifest, tile, track } from '../src/fixtures';
+import { advisory, manifest, noted, rawNote, shiftNote, tile, track } from '../src/fixtures';
 import { Entry, LIMITS } from '../src/model';
 import { encodeArchive, scanArchive } from '../src/wire/archive';
 import { crc32, Cursor, Writer } from '../src/wire/cursor';
@@ -208,5 +208,53 @@ test('压缩和未压缩归档共用相同的业务值约束', () => {
   assert.throws(() => encodePayload(track({ points: [] })), /点数/);
   assert.throws(() => encodePayload(tile({ confidence: 101 })), /范围/);
   assert.throws(() => encodePayload(advisory({ reason: '\n' })), /理由/);
+});
+
+test('注记块往返保持内容，无注记记录保持旧版字节布局', () => {
+  const plain = tile();
+  const plainBytes = encodePayload(plain);
+  assert.equal(plainBytes.length, 29);
+  const notedTile = noted(plain, [shiftNote('夜班-02'), rawNote(9, [1, 2, 3])]);
+  const notedBytes = encodePayload(notedTile);
+  assert.ok(notedBytes.subarray(0, plainBytes.length).equals(plainBytes));
+  assert.deepEqual(decodePayload('tile', plain.key, notedBytes), notedTile);
+  assert.deepEqual(decodePayload('tile', plain.key, plainBytes), plain);
+  const notedTrack = noted(track(), [shiftNote('白班-01', true)]);
+  assert.deepEqual(decodePayload('track', notedTrack.key, encodePayload(notedTrack)), notedTrack);
+  const notedAdvisory = noted(advisory(), [rawNote(9, [7], true)]);
+  assert.deepEqual(decodePayload('advisory', notedAdvisory.key, encodePayload(notedAdvisory)), notedAdvisory);
+});
+
+test('注记块结构错误各有独立原因，已知注记内容形态不符会被指出', () => {
+  const base = encodePayload(tile());
+  const block = (...bytes: number[]) => Buffer.concat([base, Buffer.from(bytes)]);
+  assert.throws(() => decodePayload('tile', 11, block(0, 0)), /多余/);
+  assert.throws(() => decodePayload('tile', 11, block(0, 0, 0, 0, 1, 7)), /编号无效/);
+  assert.throws(() => decodePayload('tile', 11, block(0, 9, 2, 0, 1, 7)), /未定义位/);
+  assert.throws(() => decodePayload('tile', 11, block(0, 9, 0, 0, 0)), /长度无效/);
+  assert.throws(() => decodePayload('tile', 11, block(0, 9, 0, 0, 2, 7)), /未完整到达/);
+  assert.throws(() => decodePayload('tile', 11, block(0, 9, 0, 0, 1, 7, 0, 9, 0, 0, 1, 8)), /重复/);
+  assert.throws(() => decodePayload('tile', 11, block(0, 1, 0, 0, 1, 0xff)), /UTF-8/);
+  assert.throws(() => encodePayload(noted(tile(), [rawNote(1, [0xff])])), /UTF-8/);
+  assert.throws(() => encodePayload(noted(tile(), [])), /注记数量/);
+  const unknownCritical = decodePayload('tile', 11, block(0, 77, 1, 0, 1, 7));
+  assert.deepEqual(unknownCritical.notes, [{ id: 77, critical: true, hex: '07' }]);
+});
+
+test('注记声明与内容不符时错误定位到具体记录，其余记录继续解码', () => {
+  const clean = tile({ width: 2, height: 1, cells: [10, 11] }, 12);
+  const bytes = encodeArchive(manifest('station'), [noted(tile(), [rawNote(77, [1, 2, 3, 4], true)]), clean], false);
+  const before = scanArchive(bytes);
+  assert.equal(before.entries.length, 2);
+  const frame = before.entries[0];
+  bytes.writeUInt16BE(6, frame.offset + frame.wireBytes - 6);
+  bytes.writeUInt32BE(crc32(bytes.subarray(frame.offset + 18, frame.offset + frame.wireBytes)), frame.offset + 14);
+  const after = scanArchive(bytes);
+  assert.deepEqual(after.entries.map(item => item.item.key), [12]);
+  assert.equal(after.issues.length, 1);
+  assert.equal(after.issues[0].code, 'extension-truncated');
+  assert.equal(after.issues[0].frame, 0);
+  assert.equal(after.issues[0].key, 11);
+  assert.equal(after.issues[0].terminal, false);
 });
 

@@ -1,4 +1,4 @@
-import { Entry, Issuer, Kind, Manifest, LIMITS, Tile, Track, Advisory, compareEntries } from '../model';
+import { Entry, Issuer, Kind, Manifest, KNOWN_NOTES, LIMITS, Tile, Track, Advisory, compareEntries } from '../model';
 import { Issue, LocatedEntry, Scan } from '../wire/archive';
 
 export interface SourcedEntry {
@@ -54,7 +54,12 @@ function preferred(current: SourcedEntry, candidate: SourcedEntry): number {
 }
 
 function hasSameBody(left: Entry, right: Entry): boolean {
-  return JSON.stringify(left.value) === JSON.stringify(right.value);
+  return JSON.stringify(left.value) === JSON.stringify(right.value)
+    && JSON.stringify(left.notes ?? null) === JSON.stringify(right.notes ?? null);
+}
+
+function unrecognizedCritical(entry: Entry): number[] {
+  return (entry.notes ?? []).filter(note => note.critical && !KNOWN_NOTES.has(note.id)).map(note => note.id);
 }
 
 function selectFrames(scan: Scan, current: Map<string, SourcedEntry>, decisions: Decision[]): Set<string> {
@@ -65,6 +70,11 @@ function selectFrames(scan: Scan, current: Map<string, SourcedEntry>, decisions:
     const id = entryID(frame.item);
     if (!allowed[scan.manifest.issuer].has(frame.item.value.kind)) {
       decisions.push(decision(frame, 'withheld', '来源权限不包括此记录类型'));
+      continue;
+    }
+    const blocking = unrecognizedCritical(frame.item);
+    if (blocking.length > 0) {
+      decisions.push(decision(frame, 'withheld', '带有无法识别且影响理解的注记（编号 ' + blocking.join('、') + '）'));
       continue;
     }
     const previous = seen.get(id);
@@ -104,7 +114,8 @@ function selectFrames(scan: Scan, current: Map<string, SourcedEntry>, decisions:
     }
     current.set(id, candidate);
     refreshed.add(id);
-    decisions.push(decision(frame, 'retained', '进入当期判断'));
+    const acknowledged = (frame.item.notes ?? []).some(note => note.critical);
+    decisions.push(decision(frame, 'retained', acknowledged ? '进入当期判断，必需注记已核对' : '进入当期判断'));
   }
   return refreshed;
 }

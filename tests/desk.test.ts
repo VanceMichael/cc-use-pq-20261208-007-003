@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
-import { advisory, CYCLE, DISTRICT, handover, manifest, tile, track } from '../src/fixtures';
+import { advisory, CYCLE, DISTRICT, handover, manifest, noted, rawNote, shiftNote, tile, track } from '../src/fixtures';
 import { admit, icePeak, inspectTrack } from '../src/desk/admission';
 import { compareCycles } from '../src/desk/delta';
 import { receive } from '../src/desk/import';
@@ -218,4 +218,68 @@ test('航迹解释随网格边界和置信度变化', () => {
   const raw = encodeArchive(manifest('station'), [tile()]);
   assert.throws(() => admit(scanArchive(raw), { district: 'OTHER', cycle: CYCLE, entries: [] }), /不一致/);
 });
+
+test('无法识别且影响理解的注记暂缓该记录，其余记录照常交接', () => withDesk(desk => {
+  const receipt = ingest(desk, [
+    noted(tile(), [rawNote(77, [1], true)]),
+    tile({ width: 2, height: 1, cells: [10, 11] }, 12),
+  ], 'station');
+  assert.equal(receipt.state, 'committed');
+  assert.deepEqual(receipt.decisions.map(item => item.action), ['withheld', 'retained']);
+  assert.match(receipt.decisions[0].reason, /无法识别/);
+  assert.equal(receipt.decisions[0].key, 11);
+  assert.deepEqual(briefing(desk, DISTRICT)?.counts, { tile: 1, track: 0, advisory: 0 });
+  const resolved = ingest(desk, [tile()], 'station');
+  assert.equal(resolved.decisions[0].action, 'retained');
+  assert.deepEqual(briefing(desk, DISTRICT)?.counts, { tile: 2, track: 0, advisory: 0 });
+}));
+
+test('必需注记未决的网格不会成为通告依据，处理结果明确后方可发布', () => withDesk(desk => {
+  ingest(desk, [noted(tile(), [rawNote(77, [1], true)])], 'station');
+  const survey = ingest(desk, [track()], 'survey');
+  assert.equal(survey.decisions[0].action, 'withheld');
+  assert.match(survey.decisions[0].reason, /尚未接收/);
+  const dispatch = ingest(desk, [advisory()], 'dispatch');
+  assert.match(dispatch.decisions[0].reason, /缺少/);
+  assert.equal(briefing(desk, DISTRICT), undefined);
+  ingest(desk, [tile()], 'station');
+  ingest(desk, [track({ revision: 2 })], 'survey');
+  const final = ingest(desk, [advisory({ revision: 2 })], 'dispatch');
+  assert.equal(final.decisions[0].action, 'retained');
+  assert.equal(briefing(desk, DISTRICT)?.routes[0]?.gate, 'watch');
+}));
+
+test('可理解的必需注记核对后随记录保留并在回执上标明', () => withDesk(desk => {
+  const receipt = ingest(desk, [noted(tile(), [shiftNote('夜班-02', true)])], 'station');
+  assert.equal(receipt.decisions[0].action, 'retained');
+  assert.match(receipt.decisions[0].reason, /已核对/);
+  const exported = scanArchive(exportCycle(desk, DISTRICT, 'station'));
+  assert.deepEqual(exported.entries[0].item.notes, [shiftNote('夜班-02', true)]);
+}));
+
+test('可选注记旁路保存，再导出时可核对来源发送', () => withDesk(desk => {
+  const notes = [shiftNote(), rawNote(41, [9, 8, 7])];
+  const receipt = ingest(desk, [noted(tile(), notes)], 'station');
+  assert.equal(receipt.decisions[0].action, 'retained');
+  const exported = scanArchive(exportCycle(desk, DISTRICT, 'station'));
+  assert.deepEqual(exported.entries[0].item.notes, notes);
+  assert.equal(exported.manifest.issuer, 'station');
+  const stored = getCycle(desk.view(), DISTRICT)?.entries[0];
+  assert.equal(stored?.digest, receipt.digest);
+}));
+
+test('同一修订注记不一致按冲突处理，不静默丢弃注记', () => withDesk(desk => {
+  const together = ingest(desk, [
+    noted(tile(), [shiftNote('一班')]),
+    noted(tile(), [shiftNote('二班')]),
+  ], 'station');
+  assert.deepEqual(together.decisions.map(item => item.action), ['withheld', 'withheld']);
+  assert.ok(together.decisions.every(item => item.reason.includes('冲突')));
+  ingest(desk, [noted(tile(), [shiftNote('一班')])], 'station');
+  const conflict = ingest(desk, [noted(tile(), [shiftNote('二班')])], 'station');
+  assert.equal(conflict.decisions[0].action, 'withheld');
+  assert.match(conflict.decisions[0].reason, /冲突/);
+  const stored = getCycle(desk.view(), DISTRICT)?.entries[0];
+  assert.deepEqual(stored?.entry.notes, [shiftNote('一班')]);
+}));
 

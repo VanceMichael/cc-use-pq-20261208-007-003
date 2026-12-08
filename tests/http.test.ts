@@ -6,10 +6,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { createDeskServer } from '../src/http';
-import { CYCLE, DISTRICT, handover } from '../src/fixtures';
+import { CYCLE, DISTRICT, handover, manifest, noted, rawNote, shiftNote, tile } from '../src/fixtures';
 import { LIMITS } from '../src/model';
 import { Journal } from '../src/desk/journal';
-import { scanArchive } from '../src/wire/archive';
+import { encodeArchive, scanArchive } from '../src/wire/archive';
 
 async function deskServer<T>(run: (url: URL, directory: string) => Promise<T>, maxUploads?: number): Promise<T> {
   const directory = mkdtempSync(join(tmpdir(), 'ice-http-test-'));
@@ -147,5 +147,20 @@ test('台账接收冲突与格式错误区分对调用者有意义', () => deskS
   assert.equal(badHeader.status, 422);
   assert.equal((await badHeader.json()).state, 'invalid');
   assert.equal(journal.view().receipts.length, 0);
+}));
+
+test('注记随上传、检查和再导出保持可核对', () => deskServer(async url => {
+  const notes = [shiftNote('夜班-02'), rawNote(41, [1, 2])];
+  const bytes = encodeArchive(manifest('station'), [noted(tile(), notes)]);
+  const inspect = await post(url, bytes, '/inspect');
+  assert.equal(inspect.status, 200);
+  const viewed = await inspect.json();
+  assert.deepEqual(viewed.entries[0].notes, notes);
+  const received = await post(url, bytes);
+  assert.equal(received.status, 201);
+  const archive = await fetch(new URL('/districts/' + DISTRICT + '/archive?issuer=station', url));
+  assert.equal(archive.status, 200);
+  const decoded = scanArchive(Buffer.from(await archive.arrayBuffer()));
+  assert.deepEqual(decoded.entries[0].item.notes, notes);
 }));
 

@@ -41,9 +41,16 @@ export interface Advisory {
 
 export type Payload = Tile | Track | Advisory;
 
+export interface Note {
+  id: number;
+  critical: boolean;
+  hex: string;
+}
+
 export interface Entry {
   key: number;
   value: Payload;
+  notes?: Note[];
 }
 
 export interface Manifest {
@@ -68,11 +75,16 @@ export const LIMITS = {
   cells: 8192,
   points: 1024,
   reasonBytes: 512,
+  notes: 8,
+  noteBytes: 512,
   maxMinute: 0xffffffff,
 } as const;
 
 export const MAX_REVISION = 65535;
 export const LEVELS: readonly Level[] = ['watch', 'hold', 'open'];
+
+export const NOTE_SHIFT = 1;
+export const KNOWN_NOTES: ReadonlySet<number> = new Set([NOTE_SHIFT]);
 
 export function isIssuer(value: unknown): value is Issuer {
   return typeof value === 'string' && ISSUERS.includes(value as Issuer);
@@ -93,15 +105,34 @@ export function integerIn(value: unknown, minimum: number, maximum: number): val
   return typeof value === 'number' && Number.isInteger(value) && value >= minimum && value <= maximum;
 }
 
+const shiftTextDecoder = new TextDecoder('utf-8', { fatal: true });
+
+export function noteProblem(note: Note): string | undefined {
+  if (note.id !== NOTE_SHIFT) return undefined;
+  let text: string;
+  try {
+    text = shiftTextDecoder.decode(Buffer.from(note.hex, 'hex'));
+  } catch {
+    return '观测班次注记不是有效 UTF-8 文本';
+  }
+  if (!textLabel(text, 64)) return '观测班次注记文本无效';
+  return undefined;
+}
+
 export function cloneEntry(entry: Entry): Entry {
   const value = entry.value;
+  let cloned: Entry;
   if (value.kind === 'tile') {
-    return { key: entry.key, value: { ...value, cells: [...value.cells] } };
+    cloned = { key: entry.key, value: { ...value, cells: [...value.cells] } };
+  } else if (value.kind === 'track') {
+    cloned = { key: entry.key, value: { ...value, points: value.points.map(point => ({ ...point })) } };
+  } else {
+    cloned = { key: entry.key, value: { ...value } };
   }
-  if (value.kind === 'track') {
-    return { key: entry.key, value: { ...value, points: value.points.map(point => ({ ...point })) } };
+  if (entry.notes !== undefined) {
+    cloned.notes = entry.notes.map(note => ({ ...note }));
   }
-  return { key: entry.key, value: { ...value } };
+  return cloned;
 }
 
 export function assertManifest(manifest: Manifest): void {
@@ -136,6 +167,26 @@ export function assertEntry(entry: Entry): void {
       break;
     default:
       throw new InputError('记录类型无效');
+  }
+  assertNotes(entry.notes);
+}
+
+function assertNotes(notes: Note[] | undefined): void {
+  if (notes === undefined) return;
+  if (!Array.isArray(notes) || notes.length < 1 || notes.length > LIMITS.notes) {
+    throw new InputError('记录注记数量无效');
+  }
+  const seen = new Set<number>();
+  for (const note of notes) {
+    if (!note || !integerIn(note.id, 1, 65535) || typeof note.critical !== 'boolean'
+        || typeof note.hex !== 'string' || !/^[0-9a-f]+$/u.test(note.hex)
+        || note.hex.length % 2 !== 0 || note.hex.length > LIMITS.noteBytes * 2) {
+      throw new InputError('记录注记格式无效');
+    }
+    if (seen.has(note.id)) throw new InputError('记录注记编号重复');
+    seen.add(note.id);
+    const problem = noteProblem(note);
+    if (problem) throw new InputError(problem);
   }
 }
 

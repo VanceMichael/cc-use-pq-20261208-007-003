@@ -1,8 +1,20 @@
-import { Advisory, Entry, Manifest, Tile, Track } from './model';
+import { Advisory, Entry, Manifest, Note, NOTE_SHIFT, Tile, Track } from './model';
 import { encodeArchive } from './wire/archive';
 
 export const DISTRICT = 'LDW-EAST';
 export const CYCLE = 25_000;
+
+export function shiftNote(text = '夜班-02', critical = false): Note {
+  return { id: NOTE_SHIFT, critical, hex: Buffer.from(text, 'utf8').toString('hex') };
+}
+
+export function rawNote(id: number, content: number[] | Buffer, critical = false): Note {
+  return { id, critical, hex: Buffer.from(content).toString('hex') };
+}
+
+export function noted(entry: Entry, notes: Note[]): Entry {
+  return { ...entry, notes };
+}
 
 export function manifest(issuer: Manifest['issuer'], cycle = CYCLE, district = DISTRICT): Manifest {
   return { district, issuer, cycle };
@@ -37,7 +49,7 @@ export function advisory(overrides: Partial<Advisory> = {}, key = 33): Entry {
 
 export function handover(cycle = CYCLE): Array<{ name: string; bytes: Buffer }> {
   return [
-    { name: 'station.iced', bytes: encodeArchive(manifest('station', cycle), [tile()]) },
+    { name: 'station.iced', bytes: encodeArchive(manifest('station', cycle), [noted(tile(), [shiftNote()])]) },
     { name: 'survey.iced', bytes: encodeArchive(manifest('survey', cycle), [track()]) },
     { name: 'dispatch.iced', bytes: encodeArchive(manifest('dispatch', cycle), [advisory({ expires: cycle + 60 })]) },
   ];

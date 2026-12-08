@@ -164,6 +164,7 @@ async function upload(req: IncomingMessage, url: URL, journal: Journal): Promise
         footprint: scan.footprint,
         entries: scan.entries.map(item => ({
           frame: item.frame, offset: item.offset, key: item.item.key, type: item.item.value.kind,
+          notes: item.item.notes ?? [],
         })),
       },
     };
